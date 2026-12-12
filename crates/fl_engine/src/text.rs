@@ -1348,7 +1348,7 @@ pub fn shape_run(text: &str, font: &LoadedFont, opts: ShapeOptions<'_>) -> Shape
     };
 
     let upem = f64::from(face.units_per_em()).max(1.0);
-    let scale = opts.font_size / upem;
+    let scale = crate::fonts::cached_font_size(opts.font_size) / upem;
 
     let mut buffer = UnicodeBuffer::new();
     buffer.push_str(text);
