@@ -1522,6 +1522,15 @@ pub fn is_word_separator(ch: char) -> bool {
 
 /// 对一段同字体、同方向的连续文本执行 `rustybuzz` HarfBuzz 整形。
 pub fn shape_run(text: &str, font: &LoadedFont, opts: ShapeOptions<'_>) -> ShapedRun {
+    shape_with_script(None, text, font, opts)
+}
+
+pub(crate) fn shape_with_script(
+    script: Option<icu_properties::Script>,
+    text: &str,
+    font: &LoadedFont,
+    opts: ShapeOptions<'_>,
+) -> ShapedRun {
     let Some(face) = font.rustybuzz_face(opts.font_weight) else {
         return ShapedRun {
             font_family: font.family.clone(),
@@ -1546,12 +1555,14 @@ pub fn shape_run(text: &str, font: &LoadedFont, opts: ShapeOptions<'_>) -> Shape
         if let Ok(hb_lang) = Language::from_str(lang) {
             buffer.set_language(hb_lang);
         }
-        // 当分段仅含空格/标点（UAX #24 Common）时，结合文档语言设置默认脚本，
-        // 对齐 Blink ScriptRunIterator 使字体 `locl`（如 NotoSansKR `hang/KOR ` 空格）生效。
-        if text.chars().all(|c| !c.is_alphabetic()) {
-            if let Some(sc) = default_script_for_lang(lang) {
-                buffer.set_script(sc);
-            }
+    }
+    // 已知前文时优先沿用逻辑文字系统，仅在没有上下文时回退到文档语言。
+    if text.chars().all(|c| !c.is_alphabetic()) {
+        let contextual = script
+            .and_then(|sc| icu_properties::Script::enum_to_short_name_mapper().get(sc))
+            .and_then(|name| name.as_str().parse::<Script>().ok());
+        if let Some(sc) = contextual.or_else(|| opts.lang.and_then(default_script_for_lang)) {
+            buffer.set_script(sc);
         }
     }
 
