@@ -3038,6 +3038,22 @@ impl<'a> LayoutContext<'a> {
         self.collect_inline_children(elem_id, &children, vertical, items, buf, prev_was_space);
     }
 
+    /// 原子盒在断行缓冲区只占一个 U+FFFC，词首判断却需要它的最后一个可见文本字符。
+    fn trailing_text_char(&self, id: NodeId) -> Option<char> {
+        let node = self.dom.node(id);
+        match &node.kind {
+            NodeKind::Text(text) => text.chars().next_back(),
+            NodeKind::Element { .. } if self.style(id).display == Display::None => None,
+            NodeKind::Element { tag, .. } if tag == "br" => Some('\n'),
+            NodeKind::Element { .. } => node
+                .children
+                .iter()
+                .rev()
+                .find_map(|&child| self.trailing_text_char(child)),
+            _ => None,
+        }
+    }
+
     /// 把 `elem_id` 的一组子节点收集为逻辑行内项（空白折叠、`text-transform`、原子盒、`<br>`）。
     fn collect_inline_children(
         &mut self,
@@ -3099,6 +3115,16 @@ impl<'a> LayoutContext<'a> {
                     }
                 }
                 NodeKind::Text(text) => {
+                    let boundaries =
+                        (style.text_transform == TextTransform::Capitalize).then(|| {
+                            let previous = match items.last().map(|item| &item.payload) {
+                                Some(InlinePayload::Atomic { elem_id }) => {
+                                    self.trailing_text_char(*elem_id)
+                                }
+                                _ => buf.chars().next_back(),
+                            };
+                            capitalize_boundaries(text, previous)
+                        });
                     let slices = match self.text_clusters.get_mut(&child) {
                         Some(tc) => {
                             // 每次重新排版前清空上一轮（如内在尺寸测量）留下的矩形。
@@ -3107,8 +3133,6 @@ impl<'a> LayoutContext<'a> {
                         }
                         None => continue,
                     };
-                    let boundaries = (style.text_transform == TextTransform::Capitalize)
-                        .then(|| capitalize_boundaries(text, buf.chars().next_back()));
                     for (cluster_idx, slice) in slices.iter().enumerate() {
                         let is_ws = slice
                             .text

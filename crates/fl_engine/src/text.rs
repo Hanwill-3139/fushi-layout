@@ -134,7 +134,12 @@ pub(crate) fn capitalize_boundaries(text: &str, previous: Option<char>) -> BTree
         input.push(ch);
     }
     let prefix_len = input.len();
-    input.push_str(text);
+    // Chromium 的词界规则把 ASCII 句点和冒号当作分隔符，区别于词内撇号和中点。
+    // 只替换分词副本中的单字节字符，保留组合标记、软连字符及原文的字节偏移。
+    input.extend(text.chars().map(|ch| match ch {
+        '.' | ':' => ' ',
+        _ => ch,
+    }));
     WordSegmenter::new_dictionary()
         .segment_str(&input)
         .filter_map(|boundary| boundary.checked_sub(prefix_len))
@@ -1065,6 +1070,15 @@ mod tests {
                 .collect()
         };
         assert_eq!(capitalize("l'été d’hiver", None), "L'été D’hiver");
+        assert_eq!(capitalize("e.g. foo.bar a:b", None), "E.G. Foo.Bar A:B");
+        assert_eq!(
+            capitalize("a'b a’b a‘b a·b a_b", None),
+            "A'b A’b A‘b A·b A_b"
+        );
+        assert_eq!(
+            capitalize("é.\u{301}cole a:b.c", None),
+            "É.\u{301}Cole A:B.C"
+        );
         assert_eq!(capitalize("'ami' saint-malo", None), "'Ami' Saint-Malo");
         assert_eq!(
             capitalize("e\u{301}cole co\u{ad}de", None),
