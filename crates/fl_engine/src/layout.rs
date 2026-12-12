@@ -62,7 +62,53 @@ pub struct LayoutOutput {
 #[derive(Debug, Clone)]
 struct TextNodeClusters {
     slices: Vec<GraphemeSlice>,
+    scripts: Vec<Option<icu_properties::Script>>,
     rects: Vec<Vec<Rect>>,
+}
+
+/// 在逻辑顺序里确定中性簇的文字系统。软换行或 bidi 分段后可能只剩数字和
+/// 标点，此时不能仅根据文档语言选字形。每个文本节点只扫描一次。
+fn cluster_scripts(slices: &[GraphemeSlice]) -> Vec<Option<icu_properties::Script>> {
+    use icu_properties::{maps, Script};
+    let scripts = maps::script();
+    let strong = |slice: &GraphemeSlice| {
+        slice
+            .text
+            .chars()
+            .map(|c| scripts.get(c))
+            .find(|s| !matches!(*s, Script::Common | Script::Inherited | Script::Unknown))
+    };
+    let mut current = None;
+    slices
+        .iter()
+        .enumerate()
+        .map(|(idx, slice)| {
+            if let Some(script) = strong(slice) {
+                current = Some(script);
+            } else if slice.text.ends_with('\u{200d}') {
+                // 空格后的 ZWJ 会落在前一簇。若与后面的字母分开整形，
+                // 下一个文字系统就丢失了决定连接形的前文。
+                current = slices.get(idx + 1).and_then(strong).or(current);
+            }
+            current
+        })
+        .collect()
+}
+
+#[test]
+fn neutral_clusters_preserve_script_and_leading_joiner() {
+    use icu_properties::Script;
+    let latin = Some(Script::Latin);
+    let arabic = Some(Script::Arabic);
+    assert_eq!(
+        cluster_scripts(&segment_graphemes("A 1.9:ب")),
+        [latin, latin, latin, latin, latin, latin, arabic]
+    );
+    assert_eq!(
+        cluster_scripts(&segment_graphemes("A \u{200d}ب")),
+        [latin, arabic, arabic]
+    );
+    assert_eq!(cluster_scripts(&segment_graphemes("1.")), [None, None]);
 }
 
 /// 逻辑行内格式化流里的单个项的载体。
@@ -437,9 +483,16 @@ impl<'a> LayoutContext<'a> {
                 NodeKind::Text(data) => {
                     if !skip && !data.is_empty() {
                         let slices = segment_graphemes(data);
+                        let scripts = cluster_scripts(&slices);
                         let rects = vec![Vec::new(); slices.len()];
-                        self.text_clusters
-                            .insert(c, TextNodeClusters { slices, rects });
+                        self.text_clusters.insert(
+                            c,
+                            TextNodeClusters {
+                                slices,
+                                scripts,
+                                rects,
+                            },
+                        );
                     }
                 }
                 NodeKind::Element { .. } => self.init_text_clusters(c, skip),
@@ -3495,7 +3548,8 @@ impl<'a> LayoutContext<'a> {
         };
         let lang = self.dom.effective_lang(sub.owner_elem);
         let shape_vert = vertical && sub.upright;
-        let shaped = shape_run(
+        let shaped = crate::text::shape_with_script(
+            sub.script,
             &sub.text,
             font,
             ShapeOptions {
@@ -3531,7 +3585,8 @@ impl<'a> LayoutContext<'a> {
             };
             let lang = self.dom.effective_lang(sub.owner_elem);
             let shape_vert = vertical && sub.upright;
-            let shaped = shape_run(
+            let shaped = crate::text::shape_with_script(
+                sub.script,
                 &sub.text,
                 font,
                 ShapeOptions {
@@ -3739,7 +3794,8 @@ impl<'a> LayoutContext<'a> {
                         let lang = ctx.dom.effective_lang(sub.owner_elem);
                         let first_li = sub.item_indices[0];
                         let last_li = *sub.item_indices.last().expect("非空");
-                        let shaped = shape_run(
+                        let shaped = crate::text::shape_with_script(
+                            sub.script,
                             &sub.text,
                             font,
                             ShapeOptions {
@@ -4463,7 +4519,8 @@ impl<'a> LayoutContext<'a> {
             let first_li = sub.item_indices[0];
             let last_li = *sub.item_indices.last().expect("非空");
             let shape_vert = sub.upright;
-            let shaped = shape_run(
+            let shaped = crate::text::shape_with_script(
+                sub.script,
                 &sub.text,
                 font,
                 ShapeOptions {
@@ -4803,11 +4860,7 @@ impl<'a> LayoutContext<'a> {
         indices: &[usize],
         vertical: bool,
     ) -> Vec<StyledFontSubrun> {
-        use icu_properties::{maps, Script};
-
         let mut out: Vec<StyledFontSubrun> = Vec::new();
-        let scripts = maps::script();
-        let mut run_script = None;
         for &li in indices {
             let it = &line_items[li];
             let is_shy = it.is_soft_hyphen();
@@ -4849,24 +4902,27 @@ impl<'a> LayoutContext<'a> {
             });
             // 同一字体的不同文字系统可以使用不同的 GPOS/GSUB 表项。整形器只为
             // 一段选一次 script，不能把后面的泰文按行首的拉丁文整形，反之亦然。
-            // 标点、空格与继承的附标不单独切段，段首的中性簇跟随后续文字。
-            let script = it
-                .shaped_text
-                .chars()
-                .map(|c| scripts.get(c))
-                .find(|s| !matches!(*s, Script::Common | Script::Inherited | Script::Unknown));
+            let script = match it.payload {
+                InlinePayload::Text {
+                    text_node_id,
+                    cluster_idx,
+                    ..
+                } => self.text_clusters[&text_node_id].scripts[cluster_idx],
+                _ => None,
+            };
+            let run_script = out.last().and_then(|sub| sub.script);
             if can_merge && (script.is_none() || run_script.is_none() || script == run_script) {
-                run_script = run_script.or(script);
                 let last = out.last_mut().expect("非空");
+                last.script = run_script.or(script);
                 let start = last.text.len();
                 last.text.push_str(&it.shaped_text);
                 let end = last.text.len();
                 last.item_indices.push(li);
                 last.local_ranges.push((start, end));
             } else {
-                run_script = script;
                 let end = it.shaped_text.len();
                 out.push(StyledFontSubrun {
+                    script,
                     owner_elem: it.owner_elem,
                     font_family,
                     upright,
@@ -4989,6 +5045,7 @@ impl<'a> LayoutContext<'a> {
 }
 
 struct StyledFontSubrun {
+    script: Option<icu_properties::Script>,
     owner_elem: NodeId,
     font_family: String,
     upright: bool,
