@@ -4727,7 +4727,11 @@ impl<'a> LayoutContext<'a> {
         indices: &[usize],
         vertical: bool,
     ) -> Vec<StyledFontSubrun> {
+        use icu_properties::{maps, Script};
+
         let mut out: Vec<StyledFontSubrun> = Vec::new();
+        let scripts = maps::script();
+        let mut run_script = None;
         for &li in indices {
             let it = &line_items[li];
             let is_shy = it.is_soft_hyphen();
@@ -4763,7 +4767,16 @@ impl<'a> LayoutContext<'a> {
                     && prev.font_family == font_family
                     && prev.upright == upright
             });
-            if can_merge {
+            // 同一字体的不同文字系统可以使用不同的 GPOS/GSUB 表项。整形器只为
+            // 一段选一次 script，不能把后面的泰文按行首的拉丁文整形，反之亦然。
+            // 标点、空格与继承的附标不单独切段，段首的中性簇跟随后续文字。
+            let script = it
+                .shaped_text
+                .chars()
+                .map(|c| scripts.get(c))
+                .find(|s| !matches!(*s, Script::Common | Script::Inherited | Script::Unknown));
+            if can_merge && (script.is_none() || run_script.is_none() || script == run_script) {
+                run_script = run_script.or(script);
                 let last = out.last_mut().expect("非空");
                 let start = last.text.len();
                 last.text.push_str(&it.shaped_text);
@@ -4771,6 +4784,7 @@ impl<'a> LayoutContext<'a> {
                 last.item_indices.push(li);
                 last.local_ranges.push((start, end));
             } else {
+                run_script = script;
                 let end = it.shaped_text.len();
                 out.push(StyledFontSubrun {
                     owner_elem: it.owner_elem,

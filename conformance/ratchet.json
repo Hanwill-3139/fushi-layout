@@ -213,7 +213,7 @@
       "total": 6
     },
     "han-traditional/font-fallback": {
-      "pass": 3,
+      "pass": 6,
       "total": 6
     },
     "han-traditional/horizontal": {
@@ -321,7 +321,7 @@
       "total": 6
     },
     "thai/dictionary-line-break": {
-      "pass": 3,
+      "pass": 6,
       "total": 6
     },
     "thai/marks": {
