@@ -134,10 +134,12 @@ pub(crate) fn capitalize_boundaries(text: &str, previous: Option<char>) -> BTree
         input.push(ch);
     }
     let prefix_len = input.len();
-    // Chromium 的词界规则把 ASCII 句点和冒号当作分隔符，区别于词内撇号和中点。
-    // 只替换分词副本中的单字节字符，保留组合标记、软连字符及原文的字节偏移。
+    // Chromium 的词界规则把句点类（`.` `．`）和冒号类（`:` `：` `﹕`）当作分隔符，
+    // 区别于词内撇号、中点和小句点 U+FE52。分词副本里换成同字节长度的空白
+    // （单字节换 U+0020，三字节换 U+3000），保留组合标记、软连字符及原文的字节偏移。
     input.extend(text.chars().map(|ch| match ch {
         '.' | ':' => ' ',
+        '\u{FF0E}' | '\u{FF1A}' | '\u{FE55}' => '\u{3000}',
         _ => ch,
     }));
     WordSegmenter::new_dictionary()
@@ -1074,6 +1076,20 @@ mod tests {
         assert_eq!(
             capitalize("a'b a’b a‘b a·b a_b", None),
             "A'b A’b A‘b A·b A_b"
+        );
+        assert_eq!(
+            capitalize(
+                "ab\u{FF0E}cd ab\u{FF1A}cd ab\u{FE55}cd é\u{FF0E}\u{301}cole",
+                None
+            ),
+            "Ab\u{FF0E}Cd Ab\u{FF1A}Cd Ab\u{FE55}Cd É\u{FF0E}\u{301}Cole"
+        );
+        assert_eq!(
+            capitalize(
+                "a\u{FE52}b a\u{2024}b a\u{FF07}b a\u{FE13}b a\u{387}b",
+                None
+            ),
+            "A\u{FE52}b A\u{2024}b A\u{FF07}b A\u{FE13}b A\u{387}b"
         );
         assert_eq!(
             capitalize("é.\u{301}cole a:b.c", None),
