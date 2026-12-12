@@ -253,6 +253,7 @@ pub struct ComputedStyle {
     pub color: [u8; 4],
     pub background_color: [u8; 4],
     pub text_underline: bool,
+    pub text_overline: bool,
     pub text_line_through: bool,
     pub width: LengthOrAuto,
     pub height: LengthOrAuto,
@@ -300,6 +301,7 @@ impl ComputedStyle {
             color: [0, 0, 0, 255],
             background_color: [0, 0, 0, 0],
             text_underline: false,
+            text_overline: false,
             text_line_through: false,
             width: LengthOrAuto::Auto,
             height: LengthOrAuto::Auto,
@@ -347,6 +349,7 @@ impl ComputedStyle {
             color: parent.color,
             background_color: [0, 0, 0, 0],
             text_underline: false,
+            text_overline: false,
             text_line_through: false,
             width: LengthOrAuto::Auto,
             height: LengthOrAuto::Auto,
@@ -742,6 +745,29 @@ impl StyleEngine {
     }
 }
 
+/// 纵中横的宽度受当前生效的上、下划线限制。装饰线沿盒树传播，子元素的
+/// `none` 不会取消祖先画的线，但行内原子盒只向内部传播它自身的装饰线。
+pub(crate) fn has_text_combine_decoration(
+    dom: &DomTree,
+    styles: &BTreeMap<NodeId, ComputedStyle>,
+    id: NodeId,
+) -> bool {
+    let mut current = Some(id);
+    while let Some(elem) = current {
+        let Some(style) = styles.get(&elem) else {
+            break;
+        };
+        if style.text_underline || style.text_overline {
+            return true;
+        }
+        if style.display == Display::InlineBlock {
+            break;
+        }
+        current = dom.node(elem).parent;
+    }
+    false
+}
+
 /// CSS `font-size` 初始值 `medium`（Chromium 默认 16px）。
 const INITIAL_FONT_SIZE_PX: f64 = 16.0;
 
@@ -907,18 +933,14 @@ fn apply_declaration(style: &mut ComputedStyle, key: &str, value: &str, root_fs:
             }
         }
         "text-decoration" | "text-decoration-line" => {
-            let lower = val.to_ascii_lowercase();
-            if lower == "none" {
-                style.text_underline = false;
-                style.text_line_through = false;
-            } else {
-                if lower.contains("underline") {
-                    style.text_underline = true;
-                }
-                if lower.contains("line-through") {
-                    style.text_line_through = true;
-                }
-            }
+            // 同一元素的后一个声明替换整组线型，不与先前声明相加。
+            let has_line = |line: &str| {
+                val.split_ascii_whitespace()
+                    .any(|s| s.eq_ignore_ascii_case(line))
+            };
+            style.text_underline = has_line("underline");
+            style.text_overline = has_line("overline");
+            style.text_line_through = has_line("line-through");
         }
         "color" => {
             if let Some(c) = parse_color(val) {
@@ -1696,6 +1718,45 @@ fn unquote(s: &str) -> &str {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn text_combine_uses_effective_decorations_up_to_atomic_boxes() {
+        let dom = DomTree::parse(
+            r#"<!doctype html><body>
+            <u><span><i id="nested" style="text-decoration:none">123</i></span></u>
+            <u><span style="display:inline-block"><i id="isolated">123</i></span></u>
+            <span style="display:inline-block;text-decoration:overline red"><i id="inner">123</i></span>
+            <i id="both" style="text-decoration-line:overline line-through">123</i>
+            <i id="strike" style="text-decoration:underline;text-decoration-line:line-through">123</i>
+            </body>"#,
+        );
+        let styles = load_document_styles(&dom, Path::new("."), None, &mut FontRegistry::new())
+            .unwrap()
+            .compute_tree(&dom);
+        let by_id = |id: &str| {
+            styles
+                .keys()
+                .copied()
+                .find(|&n| dom.attr(n, "id") == Some(id))
+                .unwrap()
+        };
+        // 传播不改变元素自身的计算值。
+        assert!(!styles[&by_id("nested")].text_underline);
+        assert!(styles[&by_id("strike")].text_line_through);
+        for (id, expected) in [
+            ("nested", true),
+            ("isolated", false),
+            ("inner", true),
+            ("both", true),
+            ("strike", false),
+        ] {
+            assert_eq!(
+                has_text_combine_decoration(&dom, &styles, by_id(id)),
+                expected,
+                "{id}"
+            );
+        }
+    }
 
     #[test]
     fn logical_borders_follow_the_block_axis() {
