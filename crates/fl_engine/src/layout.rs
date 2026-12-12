@@ -4416,8 +4416,9 @@ impl<'a> LayoutContext<'a> {
             return em;
         };
         let lang = self.dom.effective_lang(*elem_id);
-        // 无下划线时 Blink 允许两侧各多用 0.05em，竖直方向始终只占一个 em。
-        let limit = if style.text_underline { em } else { em * 1.1 };
+        // 没有生效的上、下划线时 Blink 允许两侧各多用 0.05em。
+        let decorated = crate::style::has_text_combine_decoration(self.dom, self.styles, *elem_id);
+        let limit = if decorated { em } else { em * 1.1 };
         let (comb, scale) = fit_text_combine(
             &combined_text,
             &ranges,
